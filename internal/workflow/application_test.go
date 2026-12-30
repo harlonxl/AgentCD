@@ -58,3 +58,24 @@ func TestCanaryRecoveryBeforeAndAfterRouteNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestApplicationValidatesTemplateReview(t *testing.T) {
+	app := hookTestBGApp(nil)
+	review := &v.TemplateReview{PreviousDigest: v.Digest("old"), ProposedDigest: v.Digest("new"), StartupProbeDigest: v.Digest("probe")}
+	app.Rebaseline = &v.RebaselinePolicy{VersionEnv: "BUILD", TemplateReview: review}
+	if err := Application(app); err != nil {
+		t.Fatal(err)
+	}
+	review.VolumeName = "telemetry"
+	if Application(app) == nil {
+		t.Fatal("accepted a partial volume review")
+	}
+	review.VolumeDigest, review.MountDigest = v.Digest("volume"), v.Digest("mount")
+	if err := Application(app); err != nil {
+		t.Fatal(err)
+	}
+	app.Rebaseline.VersionEnv = ""
+	if Application(app) == nil {
+		t.Fatal("template review bypassed normal pin policy checks")
+	}
+}

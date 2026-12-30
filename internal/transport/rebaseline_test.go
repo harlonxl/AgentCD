@@ -31,14 +31,18 @@ func TestRebaselinePreviewAndApplyRequestBoundary(t *testing.T) {
 	const preview = base + `"mode":"preview"}`
 	apply := base + `"mode":"apply","reason":"verified","previewDigest":"` + strings.Repeat("c", 64) + `"}`
 	for _, tc := range []struct {
-		body, key, code string
-		status          int
+		path, body, key, code string
+		status                int
 	}{
-		{preview, "", "NO_STABLE_VERSION", 409},
-		{preview, "unexpected", "INVALID_ARGUMENT", 400},
-		{apply, "", "REQUEST_ID_REQUIRED", 400},
+		{"rebaseline", preview, "", "NO_STABLE_VERSION", 409},
+		{"rebaseline", preview, "unexpected", "INVALID_ARGUMENT", 400},
+		{"rebaseline", apply, "", "REQUEST_ID_REQUIRED", 400},
+		{"reconcile-template", preview, "", "APPROVAL_REQUIRED", 409},
+		{"reconcile-template", preview, "unexpected", "INVALID_ARGUMENT", 400},
+		{"reconcile-template", apply, "", "INVALID_ARGUMENT", 400},
+		{"reconcile-template", strings.TrimSuffix(apply, "}") + `,"approvalDigest":"` + strings.Repeat("d", 64) + `"}`, "", "REQUEST_ID_REQUIRED", 400},
 	} {
-		req := httptest.NewRequest("POST", "/v1/apps/rebaseline", strings.NewReader(tc.body))
+		req := httptest.NewRequest("POST", "/v1/apps/"+tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Authorization", "Bearer agent")
 		if tc.key != "" {
 			req.Header.Set("Idempotency-Key", tc.key)
@@ -47,7 +51,7 @@ func TestRebaselinePreviewAndApplyRequestBoundary(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		var reply struct{ Error v.Error }
 		if rec.Code != tc.status || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply.Error.Code != tc.code {
-			t.Fatalf("expected HTTP %d %s, got %d %s", tc.status, tc.code, rec.Code, rec.Body)
+			t.Fatalf("%s: expected HTTP %d %s, got %d %s", tc.path, tc.status, tc.code, rec.Code, rec.Body)
 		}
 	}
 	for _, kind := range []string{store.Requests, store.Targets, store.Bindings} {

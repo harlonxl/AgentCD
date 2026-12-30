@@ -44,7 +44,7 @@ Start `agentctl mcp` over stdio, use the [CLI skill](skills/agentcd-cli/SKILL.md
 
 > Deploy v2 of shop/catalog. At each stage, compare the candidate with the stable version in our observability platform. Require at least 98% order acceptance. Roll back on confirmed failure. Report the final stable version and evidence references.
 
-The default MCP session has **15 tools**. Enabling all 26 role extensions brings the total to **41 tools**. Roles cover adoption, rebaselining, registration, approvals, collaboration, operations, diagnostics and repair. The server checks authorization again before a change.
+The default MCP session has **15 tools**. The development branch includes 27 role extensions for **42 tools** in total. Roles cover adoption, rebaselining, registration, approvals, collaboration, operations, diagnostics and repair. The server checks authorization again before a change.
 
 | Step | Tools | What to verify |
 | --- | --- | --- |
@@ -67,6 +67,7 @@ agentctl openapi
 
 - **An existing application.** [Adopt its live baseline](docs/onboarding.md) without restarting Pods—including multi-port and existing `LoadBalancer` blue-green frontends with `externalTrafficPolicy: Local` verification and sidecar preservation. Register digest-pinned builds from CI or poll an OCI registry.
 - **After an emergency update.** Independently verify the running version on each backend. Use [`app_rebaseline`](docs/onboarding.md#rebaseline-an-adopted-application) to accept that version without restarting Pods or switching traffic. The previous baseline stays in the audit trail and cannot be used for direct rollback.
+- **Reviewed template additions (unreleased).** For a new startup probe or read-only Secret mount, use [`app_reconcile_template`](docs/api.md#reconcile-an-adopted-template). It requires both `rebaseline` and `reconcileTemplate` grants and independent or dual approval.
 - **Every traffic change and lifecycle hook.** Blue-green switches and canary stages require explicit decisions, including the 100% gate. Policy-approved Kubernetes Job [lifecycle hooks](docs/applications.md#release-lifecycle-hooks) (`preDeploy`, `postDeploy`, `prePromote`, `postPromote`, `postRollback`) run fail-closed checks with anchored cutover deadlines and zero-loop post-rollback verification. Inspect [a complete version chain](docs/applications.md) from v1 through v3, restore v2 and ship v4.
 - **The work between sessions and notifications.** [Transfer a run](docs/autonomy.md) with its original deadline. Recover by request ID, consume durable events, route alerts through declarative [`NotificationPolicy`](docs/maintenance.md#notification-policies-and-feishu) to signed Feishu custom bots and HTTPS webhooks with SSRF protection, and inspect [drift repair previews](docs/maintenance.md).
 - **The recovery boundary.** [Rollback](docs/workflows.md#rollback) restores managed Kubernetes resources across single or multiple Services. External effects such as a database migration require independent verification and, where necessary, compensation.

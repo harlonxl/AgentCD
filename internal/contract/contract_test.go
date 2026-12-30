@@ -53,6 +53,54 @@ func TestRebaselinePreviewAndApproval(t *testing.T) {
 	}
 }
 
+func TestTemplateReconciliationRequiresSeparateGrantAndApproval(t *testing.T) {
+	op, ok := Lookup("app_reconcile_template")
+	if !ok || op.Kind != "reconcileTemplate" || op.Path != "/v1/apps/reconcile-template" || op.Method != "POST" {
+		t.Fatal(op)
+	}
+	grants := EligibleTools(map[string]bool{op.Kind: true, "rebaseline": true})
+	if !slices.Contains(grants, op.Name) || slices.Contains(EligibleTools(map[string]bool{op.Kind: true}), op.Name) ||
+		slices.Contains(EligibleTools(map[string]bool{"adopt": true, "repair": true, "rebaseline": true}), op.Name) {
+		t.Fatal("template reconciliation needs its own grant")
+	}
+	preview := Args{Input: v.Input{Target: &v.Target{Namespace: "shop", App: "orders"}, Mode: "preview", ReleaseVersion: "v2", EvidenceRefs: []string{"audit/2"}}}
+	input := invPropResolveSchema(t, op.Schema())
+	if op.Validate(preview) != nil || !op.Preview(preview) || input.Validate(invPropToMap(t, preview)) != nil || ValidateCommand(op.Command(preview)) == nil {
+		t.Fatal("a preview must be read-only")
+	}
+	apply := preview
+	apply.Mode, apply.Reason, apply.PreviewDigest, apply.ApprovalDigest = "apply", "reviewed template", strings.Repeat("a", 64), strings.Repeat("b", 64)
+	if op.Validate(apply) != nil || input.Validate(invPropToMap(t, apply)) != nil || ValidateCommand(op.Command(apply)) != nil {
+		t.Fatal("valid template confirmation rejected")
+	}
+	for _, field := range []string{"target", "releaseVersion", "evidenceRefs", "previewDigest", "reason", "approvalDigest", "mode"} {
+		obj := invPropToMap(t, apply)
+		delete(obj, field)
+		var missing Args
+		data, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &missing); err != nil {
+			t.Fatal(err)
+		}
+		if op.Validate(missing) == nil || input.Validate(obj) == nil || ValidateCommand(op.Command(missing)) == nil {
+			t.Fatalf("accepted apply without %s", field)
+		}
+	}
+	propose, _ := Lookup("approval_request")
+	review := apply
+	review.Mode, review.ApprovalDigest = op.Kind, ""
+	schema := invPropResolveSchema(t, propose.Schema())
+	if propose.Validate(review) != nil || schema.Validate(invPropToMap(t, review)) != nil || ValidateCommand(propose.Command(review)) != nil || propose.Command(review).Input.Mode != op.Kind {
+		t.Fatal("template approval scope lost")
+	}
+	review.ReleaseVersion = ""
+	if propose.Validate(review) == nil || schema.Validate(invPropToMap(t, review)) == nil || ValidateCommand(propose.Command(review)) == nil {
+		t.Fatal("accepted unversioned template approval")
+	}
+}
+
 func TestRebaselineResponses(t *testing.T) {
 	op, _ := Lookup("app_rebaseline")
 	target := v.Target{Namespace: "shop", App: "orders"}
@@ -70,8 +118,11 @@ func TestRebaselineResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := op.ValidateReply(data, args, ""); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"app_rebaseline", "app_reconcile_template"} {
+		check, _ := Lookup(name)
+		if err := check.ValidateReply(data, args, ""); err != nil {
+			t.Fatal(name, err)
+		}
 	}
 	reply := invPropToMap(t, plan)
 	delete(reply, "backends")

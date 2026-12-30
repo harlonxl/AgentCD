@@ -176,12 +176,15 @@ def reviewed_change(client, preview, before, snapshot):
     return info, body
 
 
-def approve_change(client, name, info, body, before):
-    assert http(PATH, body, request_id("unapproved"), status=409)["error"]["code"] == "APPROVAL_REQUIRED"
+def approve_change(client, name, info, body, before, *, path=PATH, scope="rebaseline"):
+    # Template reconciliation requires a well-formed approval digest even to
+    # submit the request. A fabricated digest cannot stand in for a vote.
+    unapproved = body if scope == "rebaseline" else {**body, "approvalDigest": "0" * 64}
+    assert http(path, unapproved, request_id("unapproved"), status=409)["error"]["code"] == "APPROVAL_REQUIRED"
     assert http(api(name, "?view=live"))["state"] == before
-    proposed = client.call("approval_request", {**body, "mode": "rebaseline"})
+    proposed = client.call("approval_request", {**body, "mode": scope})
     review = run(proposed["runId"])["run"]["approval"]
-    assert review["scope"] == "rebaseline" and review["evidenceRefs"] == body["evidenceRefs"]
+    assert review["scope"] == scope and review["evidenceRefs"] == body["evidenceRefs"]
     assert review["rebaseline"] == info and len(review["changes"]) == len(info["differences"])
     digest = review["approvalDigest"]
     vote = {"target": body["target"], "mode": "approve", "approvalDigest": digest, "reason": "Checked both backend binaries"}
@@ -189,7 +192,7 @@ def approve_change(client, name, info, body, before):
     approved = http("approvals/reviews", vote, request_id(), token=os.environ["AGENTCD_BACKUP_FILE"])
     assert run(approved["runId"])["run"]["approval"]["status"] == "Approved"
     body["approvalDigest"] = digest
-    swapped = http(PATH, {**body, "evidenceRefs": ["unreviewed"]}, request_id(), status=409)
+    swapped = http(path, {**body, "evidenceRefs": ["unreviewed"]}, request_id(), status=409)
     assert swapped["error"]["code"] in ("PREVIEW_STALE", "APPROVAL_STALE"), swapped
     assert http(api(name, "?view=live"))["state"] == before
 
@@ -434,6 +437,112 @@ def shared_pin(client, folder, node, loader, next_image):
     emit("shared-pin-patrol", initOnlyDriftDetected=True, bindingRetained=True, restored=True)
 
 
+def template_digest(value):
+    # Match v.Digest on Kubernetes' string-keyed maps. Go's JSON encoder
+    # escapes HTML characters, including shell redirects in the loader.
+    wire = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    for char in "<>&\u2028\u2029":
+        wire = wire.replace(char, "\\u%04x" % ord(char))
+    return hashlib.sha256(wire.encode()).hexdigest()
+
+
+def reviewed_template(client, folder, node, loader, next_image):
+    name, secret = "freight", "freight-fixture-credentials"
+    path, scope = "apps/reconcile-template", "reconcileTemplate"
+    t = target(name)
+    host = get("pod", "artifacts", "shop")["status"]["podIP"]
+    install(name, loader, next_image, shared_loader(loader, host, "v1", "v1"))
+    first = verify_binary(folder, "v1", app=name)
+    adopt = {"target": t, "mode": "preview", "releaseVersion": "v1"}
+    adoption = client.call("app_adopt", adopt)
+    client.call("app_adopt", {**adopt, "mode": "apply", "previewDigest": adoption["previewDigest"],
+                              "reason": "Checked original executable and both ready endpoints"})
+    before = http(api(name, "?view=live"))["state"]
+    baseline, old_pods = originals(name)
+    old = baseline[0][1]["template"]
+
+    # One external rollout in this disposable fixture. The probe checks the
+    # mounted file without exposing its contents in the command or logs.
+    apply({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": secret, "namespace": "shop"},
+           "stringData": {"marker": "synthetic-telemetry-marker"}})
+    pod = shared_loader(loader, host, "v2", "v2", telemetry=True)
+    pod["volumes"][-1] = {"name": "telemetry", "secret": {"secretName": secret}}
+    pod["containers"][0]["startupProbe"] = {
+        "exec": {"command": ["sh", "-ec", "test -s /telemetry/marker"]}, "periodSeconds": 1}
+    patch("deployment", name + "-blue", {"template": {"spec": pod}}, "shop")
+    second = verify_binary(folder, "v2", app=name)
+    snapshot = originals(name)
+    assert first != second and not set(old_pods).intersection(snapshot[1])
+    assert baseline[0][0] == snapshot[0][0][0] and baseline[1] == snapshot[0][1]
+    url = "http://" + snapshot[0][1][1]["clusterIP"] + ":8080/" + name
+    assert serve(node, url, starting=True) == "v2"
+
+    # Include API defaulting in every digest. A local manifest alone omits
+    # fields such as defaultMode and the probe timeout.
+    new = snapshot[0][0][1]["template"]
+    main, = new["spec"]["containers"]
+    volume, = [v for v in new["spec"]["volumes"] if v["name"] == "telemetry"]
+    mount, = [m for m in main["volumeMounts"] if m["name"] == "telemetry"]
+    assert mount["readOnly"] and volume["secret"]["secretName"] == secret
+    review = {"previousDigest": template_digest(old), "proposedDigest": template_digest(new),
+              "startupProbeDigest": template_digest(main["startupProbe"]), "volumeName": "telemetry",
+              "volumeDigest": template_digest(volume), "mountDigest": template_digest(mount)}
+    binding = {"versionEnv": "BINARY_VERSION", "initContainer": "fetch",
+               "pins": {"v1": "v1", "v2": "v2"}, "templateReview": review}
+    patch("deliveryapplication", "shop." + name, {"rebaseline": binding, "approval": {"mode": "independent"}})
+    assert get("deliveryapplication", "shop." + name)["spec"]["rebaseline"] == binding
+    preview = {"target": t, "mode": "preview", "releaseVersion": "v2", "evidenceRefs": [second]}
+    assert http(PATH, preview, status=409)["error"]["code"] == "REBASELINE_CONFLICT"
+    assert http(path, preview, status=403)["error"]["code"] == "FORBIDDEN"
+    policy = get("releasepolicy", "shop-" + name)["spec"]
+    rule = policy["rules"][0]
+    rule["actions"].append(scope)
+    for grant in ["other-secret", "*", secret]:
+        rule["resources"]["Secret"] = [grant]
+        patch("releasepolicy", "shop-" + name, policy)
+        if grant != secret:
+            denied = http(path, preview, status=403)
+            assert denied["error"]["code"] == "FORBIDDEN" and secret not in json.dumps(denied)
+    assert http(api(name, "?view=live"))["state"] == before
+
+    info = client.call("app_reconcile_template", preview)
+    validate("app_reconcile_template", info)
+    assert info["allowed"] and not info["rollbackAvailable"] and info["previous"] == before["stable"]
+    assert info["proposed"]["templateReview"] == review and info["proposed"]["versionPin"] == "v2"
+    assert info["proposed"]["initContainer"] == "fetch" and sorted(info["backends"][0]["podUids"]) == snapshot[1]
+    assert len(info["differences"]) == 5 and {d["field"]: d["actual"] for d in info["differences"]} == {
+        "spec.template.spec.containers[app].env[BINARY_VERSION].value": "v2",
+        "spec.template.spec.initContainers[fetch].env[BINARY_VERSION].value": "v2",
+        "spec.template.spec.containers[app].startupProbe": review["startupProbeDigest"],
+        "spec.template.spec.containers[app].volumeMounts[telemetry]": review["mountDigest"],
+        "spec.template.spec.volumes[telemetry]": review["volumeDigest"]}
+    body = {**preview, "mode": "apply", "previewDigest": info["previewDigest"],
+            "reason": "Verified both binaries and reviewed the added startup probe and read-only mount"}
+    with check_traffic(node, url) as samples:
+        approve_change(client, name, info, body, before, path=path, scope=scope)
+        receipt = client.call("app_reconcile_template", {**body, "requestId": request_id("template")})
+        validate("app_reconcile_template", receipt)
+        assert receipt["runState"] == "Completed" and receipt["outcome"]["deliveryOutcome"] == "Rebaselined"
+        assert originals(name) == snapshot and serve(node, url) == "v2"
+    rid = receipt["runId"]
+    live = http(api(name, "?view=live"))
+    assert live["stableVerified"] and live["state"]["generation"] == before["generation"] + 1
+    assert live["state"]["stable"]["runId"] == rid and live["state"]["stable"]["templateReview"] == review
+    release = run(rid)["run"]["release"]
+    assert release["previousReleaseId"] == before["lastReleaseId"] and release["rebaseline"] == info
+    assert release["approval"]["status"] == "Consumed" and release["approval"]["scope"] == scope
+    history = client.call("release_history", t)["items"]
+    assert [row["result"] for row in history] == ["Rebaselined", "Adopted"]
+    assert history[0]["from"] == before["stable"] and not history[0]["rollbackAvailable"]
+    for marker in (secret, "synthetic-telemetry-marker", "/telemetry/marker"):
+        assert marker not in json.dumps([info, release, history])
+    assert verify_binary(folder, "v2", app=name) == second and originals(name) == snapshot
+    emit("template-reconciled", runId=rid, previous=before["lastReleaseId"], digest=second,
+         podUIDs=snapshot[1], independentApproval=True, artifactOnlyRejected=True,
+         wildcardSecretRejected=True, deploymentAndServiceSpecsUnchanged=True,
+         stableVerified=True, requests=samples.result(), httpErrors=0)
+
+
 def main(folder, loader, next_image):
     node = disposable() + "-control-plane"
     setup(folder, loader, next_image)
@@ -467,6 +576,7 @@ def main(folder, loader, next_image):
         next_release(client, snapshot, node, url, folder)
         accept_mapped_pin(folder, node, url)
         shared_pin(client, folder, node, loader, next_image)
+        reviewed_template(client, folder, node, loader, next_image)
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ agentctl release plan shop/catalog --release-version v1
 
 > 将 shop/catalog 发布到 v2。每次放量时，在我们的观测平台对比候选版和稳定版。订单受理率至少要达到 98%，确认不达标就回退。最后报告实际稳定版本和证据引用。
 
-默认 MCP 会话提供 **15 个工具**。启用全部 26 个角色扩展后，共有 **41 个工具**，支持应用接管、重新确认基线、制品登记、审批、协作、运维、诊断和修复。执行变更前，服务端还会复核权限。
+默认 MCP 会话提供 **15 个工具**。开发分支包含 27 个角色扩展，共 **42 个工具**，支持应用接管、重新确认基线、制品登记、审批、协作、运维、诊断和修复。执行变更前，服务端还会复核权限。
 
 | 步骤 | 工具 | 要核对的内容 |
 | --- | --- | --- |
@@ -67,6 +67,7 @@ agentctl openapi
 
 - **已有应用**。按[现场基线接管](docs/zh/onboarding.md)，无需重启 Pod——支持多端口与已有 `LoadBalancer` 蓝绿入口、`externalTrafficPolicy: Local` 节点覆盖校验以及 Sidecar 容器保留。可以从 CI 登记绑定摘要的制品，也可轮询 OCI 仓库。
 - **紧急更新后**。逐个独立核实后端实际运行的版本，再用 [`app_rebaseline`](docs/zh/onboarding.md#重新确认已接管应用的基线) 确认新基线，无需重启 Pod 或切换流量。旧基线保留在审计记录中，不能直接回退。
+- **模板变更（尚未发布）**。新增启动探针或只读 Secret 挂载后，使用 [`app_reconcile_template`](docs/zh/api.md#核准已接管应用的模板变更) 核准已审查的变更。操作人需同时具备 `rebaseline` 和 `reconcileTemplate` 权限，并通过独立或双人审批。
 - **每次流量切换与生命周期钩子**。蓝绿切换和灰度阶段都要求显式决策，流量到达 100% 后仍要确认。支持基于管理员审批 Kubernetes Job 的[发布生命周期钩子](docs/zh/applications.md#发布生命周期钩子)（`preDeploy`、`postDeploy`、`prePromote`、`postPromote`、`postRollback`），具备锚定切流截止时间、fail-closed 判定和防循环回退验证。查看 [v1 → v2 → v3 → 回退 v2 → v4](docs/zh/applications.md) 的连续发布过程。
 - **跨会话执行与多通道通知**。[交接任务](docs/zh/autonomy.md)保留原截止时间。Agent 可以按请求 ID 找回结果，消费持久化事件，通过声明式 [`NotificationPolicy`](docs/zh/maintenance.md#通知策略与飞书投递) 向加签飞书自定义机器人及多路 HTTPS Webhook 扇出通知（内置 SSRF 防护），并查看[漂移修复预览](docs/zh/maintenance.md)。
 - **恢复边界**。[回退](docs/zh/workflows.md#回退)恢复单 Service 或多 Service 受管 Kubernetes 资源。数据库迁移等外部效果需要单独核验，必要时执行补偿。

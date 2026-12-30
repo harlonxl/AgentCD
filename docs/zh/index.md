@@ -5,7 +5,7 @@
 ## 接入 Agent
 
 1. 新环境按[安装指南](operations.md)部署，也可先启动[一次性演示集群](quickstart.md)。
-2. 为 Agent 配置独立的受限身份，提供 [MCP Skill](../../skills/agentcd-mcp/SKILL.md) 或 [CLI Skill](../../skills/agentcd-cli/SKILL.md)。[API 参考](api.md)介绍 15 个默认工具、26 个角色扩展（共 41 个工具）、40 个 HTTP 操作，以及丢失响应的处理方式。
+2. 为 Agent 配置独立的受限身份，提供 [MCP Skill](../../skills/agentcd-mcp/SKILL.md) 或 [CLI Skill](../../skills/agentcd-cli/SKILL.md)。[开发分支 API 参考](api.md)介绍 15 个默认工具、27 个角色扩展（共 42 个工具）、41 个 HTTP 操作，以及丢失响应的处理方式。
 3. 将 Agent 单独连接到观测平台，约定信号、最低样本量、业务目标与可执行的恢复动作。原始数据和查询凭据留在外部。
 
 ## 执行发布与恢复
@@ -15,6 +15,7 @@
 | 登记 CI 制品、轮询 OCI 标签或接管单/多端口及 `LoadBalancer` 基线 | [制品与接管](onboarding.md) |
 | 将已核实的紧急更新登记为稳定版，无需重启 Pod | [重新确认已接管应用的基线](onboarding.md#重新确认已接管应用的基线) |
 | 核对下载制品的初始化容器和主容器使用的版本 | [与初始化容器共享制品版本](onboarding.md#与初始化容器共享制品版本) |
+| 单独审批新增的启动探针或只读 Secret 挂载 | [核准已接管应用的模板变更（尚未发布）](api.md#核准已接管应用的模板变更) |
 | 发现环境、配置生命周期钩子、连续发布、转正与历史回退 | [应用生命周期](applications.md) |
 | 判断灰度与蓝绿门禁，记录外部证据 | [渐进式发布](progressive-delivery.md) |
 | 接管、运行模板、核对副作用与交还 | [独立操作与控制权](workflows.md) |

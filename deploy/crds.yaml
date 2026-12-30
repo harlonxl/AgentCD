@@ -459,6 +459,23 @@ spec:
                 type: object
                 required: [versionEnv]
                 properties:
+                  templateReview:
+                    type: object
+                    required: [previousDigest, proposedDigest]
+                    x-kubernetes-validations:
+                    - rule: "self.previousDigest != self.proposedDigest"
+                      message: reviewed template digests must differ
+                    - rule: "has(self.startupProbeDigest) || has(self.volumeName)"
+                      message: review a startup probe or a mounted volume
+                    - rule: "has(self.volumeName) == has(self.volumeDigest) && has(self.volumeName) == has(self.mountDigest)"
+                      message: specify volumeName, volumeDigest and mountDigest together
+                    properties:
+                      previousDigest: {type: string, maxLength: 64, pattern: '^[a-f0-9]{64}$'}
+                      proposedDigest: {type: string, maxLength: 64, pattern: '^[a-f0-9]{64}$'}
+                      startupProbeDigest: {type: string, maxLength: 64, pattern: '^[a-f0-9]{64}$'}
+                      volumeName: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                      volumeDigest: {type: string, maxLength: 64, pattern: '^[a-f0-9]{64}$'}
+                      mountDigest: {type: string, maxLength: 64, pattern: '^[a-f0-9]{64}$'}
                   versionEnv: {type: string, maxLength: 128, pattern: '^[A-Za-z_][A-Za-z0-9_]*$'}
                   initContainer: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
                   pins:

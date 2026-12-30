@@ -31,6 +31,8 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl app adopt NAMESPACE/APP --mode apply --release-version VERSION --preview-digest DIGEST --reason TEXT
   agentctl app rebaseline NAMESPACE/APP --mode preview --release-version VERSION --evidence-refs REF[,REF...]
   agentctl app rebaseline NAMESPACE/APP --mode apply --release-version VERSION --evidence-refs REF[,REF...] --preview-digest DIGEST --reason TEXT [--approval-digest DIGEST]
+  agentctl app reconcile-template NAMESPACE/APP --mode preview --release-version VERSION --evidence-refs REF[,REF...]
+  agentctl app reconcile-template NAMESPACE/APP --mode apply --release-version VERSION --evidence-refs REF[,REF...] --preview-digest DIGEST --reason TEXT --approval-digest DIGEST
   agentctl app control -f change.json
   agentctl artifact list NAMESPACE/APP
   agentctl artifact register NAMESPACE/APP --release-version VERSION --image REPO@sha256:DIGEST
@@ -137,7 +139,7 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 		extra = " image"
 	case op.SupportsPreview():
 		extra = " preview-digest reason"
-		if op.Kind == "rebaseline" {
+		if contract.OneOf(op.Kind, "rebaseline", "reconcileTemplate") {
 			extra += " evidence-refs"
 		}
 	case op.Name == "notification_control" || op.Name == "webhook_control":

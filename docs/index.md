@@ -5,7 +5,7 @@ AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes
 ## Connect an agent
 
 1. Use the [Linux installation guide](operations.md) for a fresh cluster installation, or start a [disposable demo](quickstart.md).
-2. Give the agent its own scoped identity and [MCP skill](../skills/agentcd-mcp/SKILL.md) or [CLI skill](../skills/agentcd-cli/SKILL.md). The [API reference](api.md) covers the 15 default tools, 26 role extensions (41 tools total), 40 HTTP operations and recovery after a lost response.
+2. Give the agent its own scoped identity and [MCP skill](../skills/agentcd-mcp/SKILL.md) or [CLI skill](../skills/agentcd-cli/SKILL.md). The [development API reference](api.md) covers 15 default tools, 27 role extensions (42 tools total), 41 HTTP operations and recovery after a lost response.
 3. Connect the agent to your observability platform separately. Decide which signals, minimum sample volume, thresholds and recovery actions apply. Keep raw data and credentials on that side of the boundary.
 
 ## Deliver and recover
@@ -15,6 +15,7 @@ AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes
 | Register a CI artifact, poll OCI tags or adopt single/multi-port & `LoadBalancer` baselines | [Artifacts and adoption](onboarding.md) |
 | Record a verified emergency update without restarting Pods | [Rebaseline an adopted application](onboarding.md#rebaseline-an-adopted-application) |
 | Check the same artifact version in a loader and the main container | [Share a pin with an init container](onboarding.md#share-a-pin-with-an-init-container) |
+| Confirm a reviewed startup probe or read-only Secret mount with separate approval | [Reconcile an adopted template (unreleased)](api.md#reconcile-an-adopted-template) |
 | Discover targets, configure lifecycle hooks, promote versions and undo a stable release | [Application lifecycle](applications.md) |
 | Judge a canary or blue-green gate and record the evidence | [Progressive delivery](progressive-delivery.md) |
 | Take over, run a registered Job, resolve its effects and hand back | [Operations and control](workflows.md) |

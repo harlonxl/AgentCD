@@ -200,6 +200,8 @@ func (s *Server) command(op contract.Operation, r *http.Request, who string) (an
 			return s.Engine.AdoptionPlan(r.Context(), who, *args.Target, args.ReleaseVersion)
 		case "rebaseline":
 			return s.Engine.RebaselinePlan(r.Context(), who, *args.Target, args.ReleaseVersion, args.EvidenceRefs)
+		case "reconcileTemplate":
+			return s.Engine.ReconcileTemplatePlan(r.Context(), who, *args.Target, args.ReleaseVersion, args.EvidenceRefs)
 		default:
 			return s.Engine.Inspect(r.Context(), who, *args.Target)
 		}

@@ -35,6 +35,26 @@ func TestRebaselineEvidenceAcrossPreviewAndApply(t *testing.T) {
 	}
 }
 
+func TestReconcileTemplateArguments(t *testing.T) {
+	op, ok := contract.Lookup("app reconcile-template")
+	if !ok || op.Kind != "reconcileTemplate" {
+		t.Fatal(op)
+	}
+	base := []string{"shop/orders", "--release-version", "v2", "--evidence-refs", "review/42,build/2"}
+	preview, err := parseArgs(op, append(base, "--mode", "preview"), &client.Config{})
+	if err != nil || op.Validate(preview) != nil || !op.Preview(preview) || !slices.Equal(preview.EvidenceRefs, []string{"review/42", "build/2"}) {
+		t.Fatal(preview, err)
+	}
+	flags := append(base, "--mode", "apply", "--preview-digest", strings.Repeat("a", 64), "--reason", "reviewed")
+	if unapproved, err := parseArgs(op, flags, &client.Config{}); err != nil || op.Validate(unapproved) == nil {
+		t.Fatal("apply must include approval digest", err)
+	}
+	approved, err := parseArgs(op, append(flags, "--approval-digest", strings.Repeat("b", 64)), &client.Config{})
+	if err != nil || op.Validate(approved) != nil || contract.ValidateCommand(op.Command(approved)) != nil || !slices.Equal(preview.EvidenceRefs, approved.EvidenceRefs) {
+		t.Fatal(approved, err)
+	}
+}
+
 func TestHistoricalRollbackArguments(t *testing.T) {
 	op, _ := contract.Lookup("release rollback")
 	file := filepath.Join(t.TempDir(), "rollback.json")

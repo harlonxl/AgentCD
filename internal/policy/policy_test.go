@@ -250,3 +250,15 @@ func BenchmarkPolicyScale256(b *testing.B) {
 		}
 	}
 }
+
+func TestTemplateSecretNeedsNamedGrant(t *testing.T) {
+	target := v.Target{Namespace: "shop", App: "orders"}
+	r := v.Rule{Subjects: []string{"agent"}, Namespaces: []string{"shop"}, Apps: []string{"orders"}, Actions: []string{"reconcileTemplate"}}
+	for _, name := range []string{"*", "another", "metrics"} {
+		r.Resources = map[string][]string{"Secret": {name}}
+		_, err := Evaluate([]store.Record{acl("shop", r)}, "agent", target, v.Action{Type: "reconcileTemplate", Secret: "metrics"})
+		if (err == nil) != (name == "metrics") {
+			t.Fatalf("grant %s returned %v", name, err)
+		}
+	}
+}

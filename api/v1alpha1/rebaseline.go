@@ -1,11 +1,49 @@
 package v1alpha1
 
+import "regexp"
+
+// TemplateReview binds an explicitly reviewed change to two complete Pod
+// templates. Only the digests and the volume name are kept in audit records.
+type TemplateReview struct {
+	PreviousDigest     string `json:"previousDigest"`
+	ProposedDigest     string `json:"proposedDigest"`
+	StartupProbeDigest string `json:"startupProbeDigest,omitempty"`
+	VolumeName         string `json:"volumeName,omitempty"`
+	VolumeDigest       string `json:"volumeDigest,omitempty"`
+	MountDigest        string `json:"mountDigest,omitempty"`
+}
+
+var (
+	templateDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	templateVolume = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+)
+
+// Validate checks the shape of a review. The executor must independently
+// verify each digest against the exact reviewed template fields.
+func (r *TemplateReview) Validate() error {
+	if r == nil || !templateDigest.MatchString(r.PreviousDigest) || !templateDigest.MatchString(r.ProposedDigest) || r.PreviousDigest == r.ProposedDigest {
+		return Err(422, "INVALID_PLAN", "templateReview requires distinct previous and proposed template digests")
+	}
+	if r.StartupProbeDigest != "" && !templateDigest.MatchString(r.StartupProbeDigest) {
+		return Err(422, "INVALID_PLAN", "invalid templateReview startup probe digest")
+	}
+	if r.VolumeName != "" || r.VolumeDigest != "" || r.MountDigest != "" {
+		if len(r.VolumeName) > 63 || !templateVolume.MatchString(r.VolumeName) || !templateDigest.MatchString(r.VolumeDigest) || !templateDigest.MatchString(r.MountDigest) {
+			return Err(422, "INVALID_PLAN", "templateReview requires a valid volume name and both volume and mount digests")
+		}
+	} else if r.StartupProbeDigest == "" {
+		return Err(422, "INVALID_PLAN", "templateReview requires a startup probe or volume and mount")
+	}
+	return nil
+}
+
 // RebaselinePolicy identifies a public literal in the main container. When
 // InitContainer is set, the named loader must share the very same pin.
 type RebaselinePolicy struct {
-	VersionEnv    string            `json:"versionEnv"`
-	InitContainer string            `json:"initContainer,omitempty"`
-	Pins          map[string]string `json:"pins,omitempty"`
+	TemplateReview *TemplateReview   `json:"templateReview,omitempty"`
+	VersionEnv     string            `json:"versionEnv"`
+	InitContainer  string            `json:"initContainer,omitempty"`
+	Pins           map[string]string `json:"pins,omitempty"`
 }
 
 func (p *RebaselinePolicy) Pin(version string) string {

@@ -401,18 +401,19 @@ type OriginalBackend struct {
 	SelectorDigest string `json:"selectorDigest"`
 }
 type VersionRef struct {
-	VersionEnv     string    `json:"versionEnv,omitempty"`
-	VersionPin     string    `json:"versionPin,omitempty"`
-	InitContainer  string    `json:"initContainer,omitempty"`
-	Adopted        *Adoption `json:"adopted,omitempty"`
-	Version        string    `json:"version"`
-	Image          string    `json:"image"`
-	Replicas       int       `json:"replicas"`
-	ConfigMap      string    `json:"configMap,omitempty"`
-	ConfigDigest   string    `json:"configDigest,omitempty"`
-	ArtifactDigest string    `json:"artifactDigest"`
-	Slot           Slot      `json:"slot"`
-	RunID          string    `json:"runId"`
+	TemplateReview *TemplateReview `json:"templateReview,omitempty"`
+	VersionEnv     string          `json:"versionEnv,omitempty"`
+	VersionPin     string          `json:"versionPin,omitempty"`
+	InitContainer  string          `json:"initContainer,omitempty"`
+	Adopted        *Adoption       `json:"adopted,omitempty"`
+	Version        string          `json:"version"`
+	Image          string          `json:"image"`
+	Replicas       int             `json:"replicas"`
+	ConfigMap      string          `json:"configMap,omitempty"`
+	ConfigDigest   string          `json:"configDigest,omitempty"`
+	ArtifactDigest string          `json:"artifactDigest"`
+	Slot           Slot            `json:"slot"`
+	RunID          string          `json:"runId"`
 }
 type ApplicationState struct {
 	Mode           string      `json:"mode"`

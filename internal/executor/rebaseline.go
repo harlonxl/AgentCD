@@ -13,10 +13,27 @@ import (
 
 // Reuse the adoption reads so the digest, readiness checks and proposed
 // fingerprints all describe the same objects. No adoption claims are created.
-func (k *Kubernetes) InspectRebaseline(ctx context.Context, app v.Application, previous v.VersionRef, version string) (out v.RebaselineObservation, err error) {
+func (k *Kubernetes) InspectRebaseline(ctx context.Context, app v.Application, previous v.VersionRef, version string) (v.RebaselineObservation, error) {
+	out, _, err := k.inspectRebaseline(ctx, app, previous, version, false)
+	return out, err
+}
+
+// InspectTemplateReconciliation returns the referenced Secret name separately
+// for controller authorization. Never include it in the observation or errors.
+func (k *Kubernetes) InspectTemplateReconciliation(ctx context.Context, app v.Application, previous v.VersionRef, version string) (v.RebaselineObservation, string, error) {
+	return k.inspectRebaseline(ctx, app, previous, version, true)
+}
+
+func (k *Kubernetes) inspectRebaseline(ctx context.Context, app v.Application, previous v.VersionRef, version string, reconcile bool) (out v.RebaselineObservation, secret string, err error) {
 	defer c.Catch(&err)
 	c.Ensure(previous.Adopted != nil && version != "" && version != previous.Version, v.Err(409, "REBASELINE_CONFLICT", "choose a new version for an adopted stable application"))
 	proof := rebaselineCheck{previous: previous, revisions: map[string]string{}}
+	if reconcile {
+		c.Ensure(previous.TemplateReview == nil, v.Err(409, "REBASELINE_CONFLICT", "this baseline already has a reviewed template"))
+		cfg := app.Rebaseline
+		c.Ensure(cfg != nil && cfg.VersionEnv != "" && cfg.TemplateReview.Validate() == nil, templateConflict())
+		proof.review = cfg.TemplateReview
+	}
 	ref := k.inspectAdoption(ctx, app, version, &proof)
 	c.Ensure(len(previous.Adopted.Resources) == len(ref.Adopted.Resources), v.Err(409, "REBASELINE_CONFLICT", "the adopted resource set changed"))
 	for _, b := range ref.Adopted.Resources {
@@ -32,12 +49,15 @@ func (k *Kubernetes) InspectRebaseline(ctx context.Context, app v.Application, p
 	}
 	proof.Proposed.Adopted = ref.Adopted
 	proof.LiveDigest = v.Digest([]any{proof.revisions, ref.Adopted, proof.Backends})
-	return proof.RebaselineObservation, nil
+	return proof.RebaselineObservation, proof.secret, nil
 }
 
 type rebaselineCheck struct {
 	v.RebaselineObservation
 	previous      v.VersionRef
+	review        *v.TemplateReview
+	secret        string
+	workload      string
 	revisions     map[string]string
 	deploymentUID string
 	imageID       string
@@ -67,6 +87,13 @@ func (p *rebaselineCheck) track(o *obj) {
 func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *obj) {
 	prev := p.previous
 	p.Proposed = ref
+	if prev.TemplateReview != nil {
+		review := *prev.TemplateReview
+		p.Proposed.TemplateReview = &review
+	}
+	if p.review != nil || prev.TemplateReview != nil {
+		p.workload = workloadDigest(mapAt(dep, "spec", "template", "spec"))
+	}
 	c.Ensure(ref.Slot == prev.Slot && ref.Replicas == prev.Replicas && ref.ConfigMap == prev.ConfigMap && ref.ConfigDigest == prev.ConfigDigest, v.Err(409, "REBASELINE_CONFLICT", "slot, replica count and configuration must match the adoption"))
 	p.deploymentUID = uid(dep)
 	r := res("Deployment", ref.Slot.Deployment)
@@ -86,6 +113,9 @@ func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *o
 		p.Proposed.InitContainer, p.Proposed.VersionEnv = cfg.InitContainer, cfg.VersionEnv
 	}
 	c.Ensure(cfg.PreservesBinding(prev), v.Err(409, "REBASELINE_CONFLICT", "keep the confirmed version variable and init container binding"))
+	if p.review != nil {
+		c.Ensure(prev.Image == ref.Image && v.Digest(field(dep, "spec", "template")) == p.review.ProposedDigest, templateConflict())
+	}
 	if prev.Image != ref.Image {
 		c.Ensure(p.Proposed.InitContainer == "", v.Err(409, "REBASELINE_CONFLICT", "shared pin confirmation requires unchanged images"))
 		c.Ensure(policy.PinnedImage(ref.Image), v.Err(409, "ARTIFACT_MISMATCH", "a changed image must be pinned by digest"))
@@ -115,11 +145,26 @@ func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *o
 		pin["value"] = oldPin
 		p.Proposed.VersionEnv = at[string](pin, "name")
 	}
-	c.Ensure(baseline(r, prior) == old, v.Err(409, "REBASELINE_CONFLICT", "the previous fingerprint cannot be reconstructed from only this image and version pin"))
+	if p.review != nil {
+		p.secret = reverseReview(mapAt(prior, "spec", "template", "spec"), app.Container, *p.review)
+		c.Ensure(v.Digest(field(prior, "spec", "template")) == p.review.PreviousDigest, templateConflict())
+		review := *p.review
+		p.Proposed.TemplateReview = &review
+	}
+	c.Ensure(baseline(r, prior) == old, v.Err(409, "REBASELINE_CONFLICT", "the previous fingerprint cannot be reconstructed from the permitted changes"))
 	field := "env[" + p.Proposed.VersionEnv + "].value"
 	add(mainPath+field, oldPin, newPin)
 	if p.Proposed.InitContainer != "" {
 		add("spec.template.spec.initContainers["+p.Proposed.InitContainer+"]."+field, oldPin, newPin)
+	}
+	if review := p.review; review != nil {
+		if review.StartupProbeDigest != "" {
+			add(mainPath+"startupProbe", "absent", review.StartupProbeDigest)
+		}
+		if review.VolumeName != "" {
+			add(mainPath+"volumeMounts["+review.VolumeName+"]", "absent", review.MountDigest)
+			add("spec.template.spec.volumes["+review.VolumeName+"]", "absent", review.VolumeDigest)
+		}
 	}
 }
 
@@ -205,6 +250,9 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 		p.track(pod)
 		p.track(owners[owner(pod, "ReplicaSet")])
 		p.pods[uid(pod)] = pod
+		if p.workload != "" {
+			c.Ensure(workloadDigest(mapAt(pod, "spec")) == p.workload, templateConflict())
+		}
 		main := podContainer(pod, app.Container, "spec", "containers")
 		c.Ensure(main["image"] == ref.Image && unprefixedConfig(main) == ref.ConfigMap, v.Err(409, "ARTIFACT_MISMATCH", "a selected Pod is running another artifact"))
 		if p.Proposed.VersionEnv != "" {
@@ -225,23 +273,30 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 // Pod admission can change the effective pin without touching the Deployment.
 // Always check the accepted literal, even after its catalog policy changes.
 func verifyRunningPin(ref v.VersionRef, containerName string, dep *obj, pods []obj, report *stableCheck) {
-	if ref.VersionEnv == "" && ref.VersionPin == "" && ref.InitContainer == "" {
+	if ref.TemplateReview == nil && ref.VersionEnv == "" && ref.VersionPin == "" && ref.InitContainer == "" {
 		return
 	}
 	var loader initLoader
+	var workload string
+	if ref.TemplateReview != nil {
+		workload = workloadDigest(mapAt(dep, "spec", "template", "spec"))
+	}
 	if ref.InitContainer != "" {
 		loader.image = at[string](podContainer(dep, ref.InitContainer, "spec", "template", "spec", "initContainers"), "image")
 	}
 	for i := range pods {
-		if ref.VersionEnv != "" && ref.VersionPin != "" && c.Try(func() { loader.checkPodPin(&pods[i], containerName, ref) }) == nil {
+		key := "runningVersionPin"
+		if workload != "" && workloadDigest(mapAt(&pods[i], "spec")) != workload {
+			key = "runningTemplate"
+		} else if ref.VersionEnv != "" && ref.VersionPin != "" && c.Try(func() { loader.checkPodPin(&pods[i], containerName, ref) }) == nil {
 			continue
 		}
 		r := res("Deployment", ref.Slot.Deployment)
 		if report != nil {
-			report.diff(true, r, dep, "runningVersionPin", "confirmed", "unverified", false, false)
+			report.diff(true, r, dep, key, "confirmed", "unverified", false, false)
 			report.ObservedVersion, report.Health, report.ready = "", "Unhealthy", false
 		}
-		c.Check(drift(r, "a selected Pod does not match the confirmed version pin"))
+		c.Check(drift(r, "a selected Pod does not match the confirmed version pin or template"))
 	}
 }
 

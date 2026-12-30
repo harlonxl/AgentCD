@@ -194,7 +194,55 @@ An added `volume` or `volumeMount` changes the adopted fingerprint, even for a r
 2. If you can remove the mount, use that system to restore the confirmed template in place. To keep a verified new artifact, retain only the supported version changes relative to that template. Preserve Deployment and Service UIDs and selectors. Expect a rollout when the Pod template changes.
 3. Wait for every backend to become ready and check `agentctl app inspect shop/shipping --view live` with your target. If only the artifact still differs, verify every backend again, then obtain a fresh [rebaseline preview and any required approvals](onboarding.md#rebaseline-an-adopted-application).
 
-If the mount must stay, AgentCD cannot currently accept that template in place while preserving the existing release chain. Keep the drift visible and escalate to the workload owner. Do not edit management records or repeat adoption to clear it.
+When an authorized rollout already added a startup probe or a read-only Secret mount, use the separate procedure below to keep those changes. Leave all other drift visible until the workload owner resolves it. Never edit management records or repeat adoption to clear drift.
+
+### Confirm reviewed template additions
+
+`app_reconcile_template` is a one-time confirmation on an adopted baseline. It supports an updated artifact pin with unchanged images, plus a new main-container startup probe, a new read-only Secret volume and mount, or both. Existing probes and mounts cannot be replaced. Submit all additions together. The command updates the management record and preserves the release chain. It never rolls Pods or writes workloads, Services or Secrets.
+
+1. Follow the [artifact verification steps](onboarding.md#verify-the-live-artifact). Stop competing writers. Keep the last confirmed, API-defaulted Deployment and compare it with the serving one. Verify the executable on every backend and record independent, non-sensitive evidence. Inspect the probe command and Secret projection locally. AgentCD never reads Secret data and cannot verify that an optional Secret exists.
+2. Grant the operator `reconcileTemplate` in addition to `rebaseline`, its resource permissions and `propose`. For a mount, the rule granting `reconcileTemplate` must explicitly name the source Secret in `resources.Secret`. A wildcard alone fails. Require `independent` or `dual` approval by distinct reviewers. Upgrade the CRDs, both replicas and clients before enabling this operation.
+3. Set `spec.rebaseline.templateReview` through the application's configuration owner. Replace the placeholders below. Hash each complete old and new Deployment `spec.template` and each added object separately (the probe, one volume and its corresponding mount). Use lowercase SHA-256 of Go `encoding/json.Marshal` on each unstructured object with sorted map keys, HTML escaping and no trailing newline, as in [the test fixture](../test/e2e/rebaseline.py). Keep the API defaults and array order. Omit all three volume fields for a probe alone. Omit the probe digest for a mount alone. Omit `initContainer` for a single pin.
+
+```yaml
+spec:
+  approval:
+    mode: independent
+  rebaseline:
+    versionEnv: BINARY_VERSION
+    initContainer: fetch
+    pins: {v1: build-41, v2: build-42}
+    templateReview:
+      previousDigest: "<previous-template-sha256>"
+      proposedDigest: "<proposed-template-sha256>"
+      startupProbeDigest: "<probe-sha256>"
+      volumeName: telemetry
+      volumeDigest: "<volume-sha256>"
+      mountDigest: "<mount-sha256>"
+```
+
+Read the declaration back. Check both template digests, all differences, the prior release, and the ready backends in the preview before submitting the proposal. Set `work` to a private directory, `evidence` to the ordered evidence references and `reason` to the change justification.
+
+```bash
+agentctl app reconcile-template shop/shipping --mode preview --release-version v2 \
+  --evidence-refs "$evidence" > "$work/preview.json"
+jq --arg reason "$reason" '{target, mode:"reconcileTemplate", releaseVersion:.proposed.version,
+    previewDigest, evidenceRefs, reason:$reason}' "$work/preview.json" > "$work/proposal.json"
+agentctl approval request -f "$work/proposal.json"
+agentctl approval get shop/shipping
+```
+
+An independent reviewer must check the original manifests against the digests and [approve the proposal](autonomy.md). Use the approved digest for `approval_digest`. The proposer must keep the same identity, reason, version and evidence in the same order.
+
+```bash
+jq --arg digest "$approval_digest" '.mode="apply" | .approvalDigest=$digest' \
+  "$work/proposal.json" > "$work/confirmation.json"
+agentctl app reconcile-template -f "$work/confirmation.json"
+agentctl app inspect shop/shipping --view live
+agentctl release history shop/shipping
+```
+
+Confirm `stableVerified=true` and check the new history entry and the previous run. A stale preview or a failed check leaves the old head intact. The previous version is evidence only. Probe commands and Secret contents stay out of the plan. The controller reconstructs the complete old fingerprint on a private copy. Extra changes, injected containers or mounts, shared or writable mounts, and mismatched serving Pods stop confirmation. After acceptance you can remove the review declaration and its extra grant. Subsequent artifact-only confirmations retain the recorded template checks.
 
 ## Verification
 

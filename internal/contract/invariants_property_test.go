@@ -168,6 +168,9 @@ func TestProperty_OpenAPIAndOperationSchemaConsistency(t *testing.T) {
 		"request_local":        {Limit: 10},
 		"identity_get":         {View: "permissions"},
 	}
+	template := validSamples["app_rebaseline"]
+	template.ApprovalDigest = hex64b
+	validSamples["app_reconcile_template"] = template
 
 	for _, op := range Operations {
 		sp := opIndex[op.Name]

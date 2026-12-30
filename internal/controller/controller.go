@@ -49,9 +49,9 @@ var (
 	staleWorker, errRescan, errTargetMismatch, errRunMismatch, errArchiveVerify, errArchivePage = errors.New("attempt is no longer active"), errors.New("target changed during retention scan"), errors.New("target identity mismatch"), errors.New("current run target mismatch"), errors.New("archive write verification failed"), errors.New("archive page integrity mismatch")
 	metaCache                                                                                   = boundCache[v.Target, *targetMeta]{cap: 512}
 	externalTaskPattern, keyPattern                                                             = regexp.MustCompile(ct.ExternalTaskPattern), regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9][a-zA-Z0-9._-]{0,95}$`)
-	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve", "notifyControl": "delivery"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "rebaseline": "app_rebaseline", "repair": "app_repair"}
+	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve", "notifyControl": "delivery"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "rebaseline": "app_rebaseline", reconcileTemplate: "app_reconcile_template", "repair": "app_repair"}
 	workPri, gateDiagMap                                                                        = map[string]int{"resolution": 0, "recovery": 0, "intervention": 1, "offer": 1, "drift": 3}, map[string][2]string{"Pending": {"APPROVAL_REQUIRED", "Inspect run_context.reviews and collect independent votes on this gate before continuing."}, "Rejected": {"APPROVAL_REJECTED", "Read the review reason. Keep traffic unchanged and consider rollback before the deadline."}}
-	allPermActions, targetPermActions                                                           = strings.Fields("read subscribe propose approve coordinate delivery repair register adopt rebaseline manage release submit decide control takeover handback pause resume cancel rollback rollbackCreated operation"), []string{"submit", "operation", "logs", "takeover", "rollback"}
+	allPermActions, targetPermActions                                                           = strings.Fields("read subscribe propose approve coordinate delivery repair register adopt rebaseline reconcileTemplate manage release submit decide control takeover handback pause resume cancel rollback rollbackCreated operation"), []string{"submit", "operation", "logs", "takeover", "rollback"}
 	chClaim, chWithdrawRel, chOfferRenewRel, chAccept, reqModeReason, reqDecision, reqAction    = []string{"claim"}, []string{"withdraw", "release"}, []string{"offer", "renew", "release"}, []string{"accept"}, []string{"mode", "reason"}, []string{"decision"}, []string{"action"}
 	reqReview, chReview, reqResolve, chResolve, reqContRelease, reqEmpty                        = []string{"mode", "reason", "evidenceRefs"}, []string{"approve", "reject"}, []string{"resolution", "evidence"}, []string{v.Succeeded, v.Failed}, []string{"reason", "evidenceRefs"}, []string{}
 	offerInputs                                                                                 = map[string]choiceInput{"offer": {Required: []string{"assignee"}}}
@@ -1894,7 +1894,7 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	req := v.Request{ExternalTaskID: inp.ExternalTaskID, TraceParent: e.Telemetry.Parent(ctx), ID: id, Subject: who, Digest: digest, Command: c, Received: now, Expires: ct.Must(e.validNewID(ctx, id, now)), RunID: inp.RunID}
 	ct.Check(validateCommand(c))
 	if inp.RunID == "" {
-		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "rebaseline", "repair"), "target or runId required")
+		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "rebaseline", reconcileTemplate, "repair"), "target or runId required")
 		req.Target, req.RunID = *inp.Target, "run-"+name[4:]
 		ct.Check(tMeta(req.Target).err)
 	} else {
@@ -1906,7 +1906,7 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	isJob := inp.Action != nil && inp.Action.Type == "job"
 	fail(isJob && grant.Job == nil, 403, "FORBIDDEN", "missing Job template")
 	ct.DoIf(isJob, func() { req.TemplateDigest = v.Digest(grant.Job) })
-	if ct.OneOf(c.Kind, "release", "repair", "adopt", "rebaseline") {
+	if ct.OneOf(c.Kind, "release", "repair", "adopt", "rebaseline", reconcileTemplate) {
 		if spec, _, aerr := e.appSpec(ctx, req.Target); aerr == nil && spec.ArtifactPolicy.Mode == "enforce" {
 			a := ct.Must(e.application(ctx, who, req.Target))
 			fail(a.busy(), 409, "TARGET_BUSY", "application is busy")
@@ -2162,7 +2162,7 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			failAny(!p.Allowed || inp.PreviewDigest != p.PreviewDigest, 409, "PREVIEW_STALE", "the catalog, stable version, policy or target changed. Request a new release_plan", p.Release.Generation != state.Application.Generation, 409, "PREVIEW_STALE", "release generation changed")
 			p.Release.Approval, p.Release.Candidate.RunID, p.Release.Result, r.Baselines, r.Release, state.Application.LastRelease, state.Run = ct.Must(e.consumeApproval(ctx, p.Release.ApprovalPolicy, reqRow, state)), r.ID, "InProgress", p.Baselines, p.Release, r.ID, r
 			ct.Check(e.setPlan(ctx, r, p.Plan, actor))
-		case "rebaseline":
+		case "rebaseline", reconcileTemplate:
 			e.applyRebaseline(ctx, state, r, reqRow)
 		case "adopt":
 			p, a := e.buildAdoptionPlan(ctx, actor, reqRow.Target, inp.ReleaseVersion)
@@ -2582,11 +2582,11 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 			}
 			ct.AddIf(&p.Changes, x.Effect != "read" && x.Resource != "", v.ChangeSummary{Resource: x.Resource, Effect: ef, UID: x.UID})
 		})
-	case "rebaseline":
-		plan, _ := e.buildRebaselinePlan(ctx, p.Subject, p.Target, p.ReleaseVersion, p.EvidenceRefs)
+	case "rebaseline", reconcileTemplate:
+		plan, _ := e.buildRebaselinePlan(ctx, p.Subject, p.Target, p.ReleaseVersion, p.EvidenceRefs, p.Scope)
 		preview, p.Image, p.ConfigDigest, p.Rebaseline = plan.PreviewDigest, plan.Proposed.Image, plan.Proposed.ConfigDigest, &plan
 		for _, d := range plan.Differences {
-			addC(d.Resource.String(), "rebaseline", d.UID, []string{d.Field})
+			addC(d.Resource.String(), p.Scope, d.UID, []string{d.Field})
 		}
 	case "adopt":
 		plan, _ := e.buildAdoptionPlan(ctx, p.Subject, p.Target, p.ReleaseVersion)
@@ -2650,7 +2650,7 @@ func (e *Engine) consumeApproval(ctx context.Context, p v.ApprovalPolicy, reqRow
 	a = s.Approval
 	fail(inp.ApprovalDigest == "" || a == nil || a.Status != "Approved", 409, "APPROVAL_REQUIRED", "obtain independent review using approval_request")
 	fail(approvalStatus(a, now) != "Approved" || a.Digest != inp.ApprovalDigest || a.Digest != v.Digest(a.Proposal) || a.Subject != reqRow.Subject || a.Target != reqRow.Target || a.Policy != p || a.Scope != reqRow.Command.Kind || a.PreviewDigest != inp.PreviewDigest || a.ReleaseVersion != inp.ReleaseVersion, 409, "APPROVAL_STALE", "approval does not cover this exact live change and identity")
-	fail(a.Scope == "rebaseline" && (a.Reason != inp.Reason || !slices.Equal(a.EvidenceRefs, inp.EvidenceRefs)), 409, "APPROVAL_STALE", "reason and evidence must match the reviewed rebaseline")
+	fail(ct.OneOf(a.Scope, "rebaseline", reconcileTemplate) && (a.Reason != inp.Reason || !slices.Equal(a.EvidenceRefs, inp.EvidenceRefs)), 409, "APPROVAL_STALE", "reason and evidence must match the reviewed rebaseline")
 	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 	g, gerr := auth.Check(ctx, a.Subject, a.Target, v.Action{Type: "propose"})
 	fail(gerr != nil || g.Version != a.PolicyVersion, 409, "APPROVAL_STALE", "proposer authority changed")
@@ -3679,6 +3679,9 @@ func (e *Engine) recordTransitions(ctx context.Context, before *v.Run, state *v.
 		act, srcRun, auto := rel.Strategy, "", false
 		if rel.Rebaseline != nil {
 			act, srcRun = "rebaseline", rel.Rebaseline.Previous.RunID
+			if rel.Approval != nil && rel.Approval.Scope == reconcileTemplate {
+				act = reconcileTemplate
+			}
 		}
 		if r.Restore != nil {
 			act, srcRun, auto = "rollback", r.Restore.SourceRunID, rel.Incident != nil && rel.Incident.Action == "rollback"
@@ -6017,7 +6020,9 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 		out["rules"], out["patrol"], out["retention"] = ct.Must(policy.Describe(a.auth, who, t)), workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention)
 		out["canRegister"] = a.state.Mode == "active" && app.ArtifactSource != nil && has("register")
 		out["canAdoptPlan"] = a.canAdopt() && has("adopt")
-		out["canRebaselinePlan"] = has("rebaseline") && a.rebaselineBlock() == "" && app.Rebaseline.PreservesBinding(*a.state.Stable)
+		canRebaseline := has("rebaseline") && a.rebaselineBlock() == "" && app.Rebaseline.PreservesBinding(*a.state.Stable)
+		out["canRebaselinePlan"] = canRebaseline
+		out["canReconcileTemplatePlan"] = canRebaseline && has(reconcileTemplate) && a.state.Stable.TemplateReview == nil && app.Rebaseline != nil && app.Rebaseline.TemplateReview != nil && app.Approval.Required() > 0
 		shared := a.usesSharedPin()
 		out["canPlan"] = !shared && a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
 		out["constraints"] = ct.Pick(shared,

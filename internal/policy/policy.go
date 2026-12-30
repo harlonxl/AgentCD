@@ -185,6 +185,11 @@ func (r *compiledRule) allows(t *v.Target, a *v.Action) bool {
 	if !r.act.has(at) || at == "job" && r.jobFor(*t, a.Template) == nil {
 		return false
 	}
+	// Template confirmation must explicitly authorize the referenced Secret.
+	// An existing blanket resource grant is not a review of a new mount.
+	if at == "reconcileTemplate" && a.Secret != "" && !slices.Contains(r.Resources["Secret"], a.Secret) {
+		return false
+	}
 	dep := at == "observe" || at == "deploy" || at == "ready" || at == "scale" || at == "image" || at == "configure" || at == "restart"
 	if dep && !r.res[kDep].has(a.Name) || !dep && ((at == "service" || at == "endpoints") && !r.res[kSvc].has(a.Name) || (at == "traffic" || at == "routeReady") && !r.res[kRt].has(a.Name) || at == "config" && !r.res[kCfg].has(a.Name) || at == "ingress" && !r.res[kIng].has(a.Name)) {
 		return false

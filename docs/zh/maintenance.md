@@ -195,7 +195,55 @@ agentctl app inspect shop/catalog --view live
 2. 若允许撤销挂载，用原部署系统原地恢复上次确认的模板。若需保留经核实的新制品，只在该模板上保留受支持的版本变更。保留 Deployment、Service 的 UID 和选择器。修改 Pod 模板会触发滚动更新。
 3. 等所有后端就绪后，将 `agentctl app inspect shop/shipping --view live` 中的目标换成实际应用，检查现场。若仅剩制品差异，再次逐个核实后端，重新[预览并按策略审批](onboarding.md#重新确认已接管应用的基线)。
 
-若必须保留挂载，AgentCD 目前无法在保留已有发布历史的同时原地接受该模板。请保留漂移记录并交由工作负载负责人处理。不要直接编辑管理记录或重复接管来消除漂移。
+如果经授权的更新已添加启动探针或只读 Secret 挂载，且需要保留这些变化，请使用下面的独立流程。其他偏离仍须保留并交给工作负载负责人核实。禁止直接编辑管理记录或重复接管。
+
+### 确认已审查的模板新增项
+
+`app_reconcile_template` 允许对一条接管基线执行一次模板确认。要求镜像保持不变且制品版本已更新。主容器可以新增启动探针、一组只读 Secret 卷和挂载，或同时新增两者。已有探针或挂载不允许替换。所有新增项须一次提交。确认只更新管理记录并保留发布历史，不重建 Pod，不改工作负载、Service 或 Secret。
+
+1. 按[制品核验流程](onboarding.md#重新确认已接管应用的基线)暂停并发写入，核对上次确认和当前提供服务的 Deployment。保留 API 填完默认值的版本。逐个后端核实实际运行文件，提供独立且不含敏感内容的证据。在受控环境审阅探针命令和 Secret 投射。AgentCD 不读取 Secret 内容，也不能证明可选的 Secret 存在。
+2. 在 `rebaseline`、对应资源权限和 `propose` 之外，单独授予执行者 `reconcileTemplate`。如有新挂载，授予该动作的规则必须在 `resources.Secret` 明确列出来源 Secret 的名称，仅有通配符会被拒绝。要求 `independent` 或 `dual` 审批。先升级 CRD、两个控制器副本及客户端。
+3. 由应用配置负责人填写 `spec.rebaseline.templateReview`。旧、新 Deployment 的完整 `spec.template`、新增探针、卷和对应挂载分别计算摘要。保留 API 默认值和数组顺序，按 Go `encoding/json.Marshal` 序列化非结构化对象，键名排序、转义 HTML、末尾不加换行，取小写 SHA-256。可参考[测试示例](../../test/e2e/rebaseline.py)。替换下列占位值。仅新增探针时省略三个卷相关字段，仅新增挂载时省略探针摘要。单容器使用版本变量时省略 `initContainer`。
+
+```yaml
+spec:
+  approval:
+    mode: independent
+  rebaseline:
+    versionEnv: BINARY_VERSION
+    initContainer: fetch
+    pins: {v1: build-41, v2: build-42}
+    templateReview:
+      previousDigest: "<previous-template-sha256>"
+      proposedDigest: "<proposed-template-sha256>"
+      startupProbeDigest: "<probe-sha256>"
+      volumeName: telemetry
+      volumeDigest: "<volume-sha256>"
+      mountDigest: "<mount-sha256>"
+```
+
+回读声明。将 `work` 设为私有目录，`evidence` 设为有序证据引用，`reason` 填写变更理由。先检查预览中的两个模板摘要、全部差异、前序发布与就绪后端，再发起审批。
+
+```bash
+agentctl app reconcile-template shop/shipping --mode preview --release-version v2 \
+  --evidence-refs "$evidence" > "$work/preview.json"
+jq --arg reason "$reason" '{target, mode:"reconcileTemplate", releaseVersion:.proposed.version,
+    previewDigest, evidenceRefs, reason:$reason}' "$work/preview.json" > "$work/proposal.json"
+agentctl approval request -f "$work/proposal.json"
+agentctl approval get shop/shipping
+```
+
+由独立审核人对照原清单与摘要完成[审批](autonomy.md)。将 `approval_digest` 设为获批摘要，保留相同执行身份、理由、版本和证据顺序。
+
+```bash
+jq --arg digest "$approval_digest" '.mode="apply" | .approvalDigest=$digest' \
+  "$work/proposal.json" > "$work/confirmation.json"
+agentctl app reconcile-template -f "$work/confirmation.json"
+agentctl app inspect shop/shipping --view live
+agentctl release history shop/shipping
+```
+
+确认 `stableVerified=true`，核对新记录与前序发布。预览过期或核验失败时保持旧基线。旧版本仅用于审计。预览不包含探针命令和 Secret 内容。控制器在私有副本上复原并核对完整旧指纹。存在其他变更、额外注入的容器或挂载、共享或可写挂载、运行中 Pod 与模板不符时，确认会停止。验收后可移除本次审查声明和额外授权。后续制品版本重确认仍保留已记录的模板检查。
 
 ## 验收
 

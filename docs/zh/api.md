@@ -1,6 +1,6 @@
 # Agent 接入契约
 
-在 AgentCD 1.1.3 中，`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 26 个角色扩展（共 41 个工具）。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 40 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+在开发分支中，`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 27 个角色扩展（共 42 个工具）。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 41 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
 
 自 1.1.2 起，`onboarding` 角色提供 `app_rebaseline`。1.1.3 新增[共享制品版本](onboarding.md#与初始化容器共享制品版本)校验，调用参数不变。先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)，再单独授予 `rebaseline` 权限。
 
@@ -27,6 +27,7 @@
 | `request_get` | `request get` | `GET /v1/requests/{requestId}` | `core` | — |
 | `app_adopt` | `app adopt` | `POST /v1/apps/adopt` | `onboarding` | `target`, `mode` |
 | `app_rebaseline` | `app rebaseline` | `POST /v1/apps/rebaseline` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
+| `app_reconcile_template` | `app reconcile-template` | `POST /v1/apps/reconcile-template` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_control` | `app control` | `POST /v1/apps/control` | `management` | `target`, `mode`, `appDigest`, `reason` |
 | `artifact_register` | `artifact register` | `POST /v1/artifacts` | `artifacts` | `target`, `releaseVersion`, `image` |
 | `app_repair` | `app repair` | `POST /v1/apps/repair` | `governance` | `target`, `mode` |
@@ -87,6 +88,15 @@
 1. `mode=preview` 只传 `target`、`mode`、`releaseVersion` 和 1 至 8 条 `evidenceRefs`。HTTP 请求不带 `Idempotency-Key`。核对 `previous`、`proposed`、`differences`、`backends` 和 `liveDigest`。本次操作不提供回退到旧基线的能力（`rollbackAvailable=false`）。
 2. `mode=apply` 保留同一目标、版本和原顺序的证据引用，补上获准预览的 `previewDigest` 和非空 `reason`。若需[独立审批](autonomy.md#从预览到执行)，先以 `mode=rebaseline` 提案，通过后在确认请求中加入 `approvalDigest`。每个 HTTP 变更请求携带一个 `Idempotency-Key`。预览失效后重新检查现场、预览并按策略重新审批。
 3. 成功时返回 `outcome.deliveryOutcome=Rebaselined` 和 `outcome.driftStatus=Healthy`。在 `run_context(view=full).run.release.rebaseline` 查看审计记录，在 `release_history` 的 `from` 查看先前版本。完成后再次核对应用现场。
+
+### 核准已接管应用的模板变更
+
+该操作仍在开发中，1.1.3 尚不支持。已独立核实的版本更新如果还新增了启动探针、Secret 卷及其只读挂载，或同时新增两者，可使用 `app_reconcile_template`。常规 `app_rebaseline` 仍只接受制品变化。
+
+1. 操作人需同时具备 `rebaseline` 和 `reconcileTemplate` 权限。管理员在 `spec.rebaseline.templateReview` 中绑定新旧模板和各新增字段的摘要，将 `spec.approval.mode` 设为 `independent` 或 `dual`。检查 `app_inspect(view=permissions).canReconcileTemplatePlan`。
+2. 使用上文的预览参数请求 `POST /v1/apps/reconcile-template`，对照独立证据逐项核对差异和全部在用后端。发现不一致就停止。证据引用中不得包含敏感值。
+3. 通过 `approval_request(mode="reconcileTemplate")` 提交完全一致的目标、版本、预览摘要、原因和按原顺序排列的证据引用，等待独立或双人审批通过。已有的 `rebaseline` 审批不能用于此操作。
+4. 审批通过后才可提交 `mode=apply`。保留已审批字段，另附 `approvalDigest` 和一个 HTTP `Idempotency-Key`。缺少审批会被拒绝。复核稳定基线和历史记录，确认 Pod UID 和流量均未变化。
 
 ### 回退
 

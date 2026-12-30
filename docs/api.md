@@ -1,6 +1,6 @@
 # Agent API reference
 
-In AgentCD 1.1.3, `agentctl schema` lists the 15 default MCP tools. `agentctl schema --all` includes 26 role extensions for 41 tools in total. Run `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 40 HTTP operations. `request_local` reads a private client directory.
+On the development branch, `agentctl schema` lists the 15 default MCP tools. `agentctl schema --all` includes 27 role extensions for 42 tools in total. Run `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 41 HTTP operations. `request_local` reads a private client directory.
 
 The `onboarding` role has included `app_rebaseline` since 1.1.2. Version 1.1.3 adds [shared pin checks](onboarding.md#share-a-pin-with-an-init-container) with the same request fields. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
 
@@ -27,6 +27,7 @@ The table lists unconditional requirements. Check the schema for alternatives, c
 | `request_get` | `request get` | `GET /v1/requests/{requestId}` | `core` | — |
 | `app_adopt` | `app adopt` | `POST /v1/apps/adopt` | `onboarding` | `target`, `mode` |
 | `app_rebaseline` | `app rebaseline` | `POST /v1/apps/rebaseline` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
+| `app_reconcile_template` | `app reconcile-template` | `POST /v1/apps/reconcile-template` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_control` | `app control` | `POST /v1/apps/control` | `management` | `target`, `mode`, `appDigest`, `reason` |
 | `artifact_register` | `artifact register` | `POST /v1/artifacts` | `artifacts` | `target`, `releaseVersion`, `image` |
 | `app_repair` | `app repair` | `POST /v1/apps/repair` | `governance` | `target`, `mode` |
@@ -87,6 +88,15 @@ For an adopted app with a shared pin, `app_inspect(view=permissions)` reports `c
 1. For `mode=preview`, send only `target`, `mode`, `releaseVersion` and 1–8 `evidenceRefs`. Omit the HTTP `Idempotency-Key`. Compare `previous`, `proposed`, `differences`, `backends` and `liveDigest`. Rebaselining provides no rollback to the previous version (`rollbackAvailable=false`).
 2. For `mode=apply`, keep the same target, version and ordered references. Add the `previewDigest` from an allowed preview and a nonempty `reason`. If [approval](autonomy.md#from-preview-to-execution) is required, first request it with `mode=rebaseline` and include the approved `approvalDigest` when applying. Send one HTTP `Idempotency-Key` per mutation. If the preview becomes stale, inspect again and obtain a fresh preview and any required approvals.
 3. A successful run returns `outcome.deliveryOutcome=Rebaselined` and `outcome.driftStatus=Healthy`. See `run_context(view=full).run.release.rebaseline` for the audit record and `release_history` for the previous version in `from`. Check the live application again.
+
+### Reconcile an adopted template
+
+This operation is under development and unavailable in 1.1.3. Use `app_reconcile_template` for an independently verified version change that also added a startup probe, a read-only Secret volume and mount, or both. Ordinary `app_rebaseline` remains limited to artifact changes.
+
+1. Require both `rebaseline` and `reconcileTemplate` grants. The administrator must bind the old and new template digests and the exact additions in `spec.rebaseline.templateReview`, with `spec.approval.mode` set to `independent` or `dual`. Check `app_inspect(view=permissions).canReconcileTemplatePlan`.
+2. Use the preview fields above on `POST /v1/apps/reconcile-template`. Check every difference and serving backend against independent evidence. Stop on any mismatch. Keep sensitive values outside the evidence references.
+3. Submit `approval_request(mode="reconcileTemplate")` for the exact target, version, preview digest, reason and ordered evidence references. Wait for the required independent reviews. A `rebaseline` approval cannot authorize this operation.
+4. Only after approval, send `mode=apply` with the reviewed fields, `approvalDigest` and one HTTP `Idempotency-Key`. Missing approval is rejected. Confirm the new baseline and preserved history, then verify that Pod UIDs and traffic are unchanged.
 
 ### Rollback
 

@@ -510,6 +510,11 @@ func validateStrategy(app v.Application) error {
 }
 func Application(app v.Application) error {
 	if p := app.Rebaseline; p != nil {
+		if p.TemplateReview != nil {
+			if err := p.TemplateReview.Validate(); err != nil {
+				return err
+			}
+		}
 		if p.InitContainer != "" && (!Name(p.InitContainer) || p.InitContainer == app.Container) {
 			return v.Err(422, "INVALID_PLAN", "rebaseline initContainer must name a distinct init container")
 		}
